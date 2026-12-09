@@ -2708,14 +2708,19 @@ function imageCurrentVariants(u8) {
 // most likely top out well below 70 - this only lifts the software cap.
 const GT5_SCALE_NUM = 2089, GT5_SCALE_DEN = 100;
 function gt5CapUnits(kmh) { return Math.floor(GT5_SCALE_NUM * kmh / GT5_SCALE_DEN); }
-function gt5FindCapAddr(u8, units, bodyLen, avoid) {
+function gt5FindCapAddr(u8, units, bodyLen, avoid, tol) {
+  // Exact value first; else the closest halfword within +/- tol units (21 units ~ 1 km/h). Returns {x, units} or null.
   const lo = 0x200, hi = Math.min(u8.length - 2, 0x100 + bodyLen - 2);
+  let best = null;
   for (let f = lo; f <= hi; f += 2) {
-    if ((u8[f] | (u8[f + 1] << 8)) !== units) continue;
+    const v = u8[f] | (u8[f + 1] << 8);
+    const d = Math.abs(v - units);
+    if (d > (tol || 0)) continue;
     if (avoid.some(a => f + 2 > a[0] && f < a[1])) continue;
-    return f - 0x100;   // X (controller-side address) = file offset - 0x100
+    if (!best || d < best.d || (d === best.d && v < best.units)) best = { x: f - 0x100, units: v, d: d };
+    if (d === 0) break;
   }
-  return -1;
+  return best;
 }
 function gt5Speed70Variant(base) {   // base = { mode3, mode5, cap, capFrom, marker, markerTo }
   return {
@@ -2723,8 +2728,11 @@ function gt5Speed70Variant(base) {   // base = { mode3, mode5, cap, capFrom, mar
     resolve(u8, spec) {
       const units = gt5CapUnits(70);
       const avoid = [[0, 0x100], [base.mode3, base.mode3 + 1], [base.mode5, base.mode5 + 1], [base.cap, base.cap + 4], [base.marker, base.marker + 1]];
-      const x = gt5FindCapAddr(u8, units, spec.verify.lenStock, avoid);
-      if (x < 0) throw new Error('70 km/h: no flash halfword = ' + units + ' (0x' + units.toString(16) + ') in this controller build - variant unavailable, nothing was patched.');
+      // 0.0.1.6 has no exact 1462 halfword: accept the closest value within +/- 2 km/h (42 units).
+      const hit = gt5FindCapAddr(u8, units, spec.verify.lenStock, avoid, 42);
+      if (!hit) throw new Error('70 km/h: no flash halfword near ' + units + ' (68-72 km/h) in this controller build - variant unavailable, nothing was patched.');
+      const x = hit.x;
+      this.realKmh = Math.round(hit.units * GT5_SCALE_DEN / GT5_SCALE_NUM * 10) / 10;   // real cap, e.g. 69.6
       return [
         { off: base.mode3, from: [0x07], to: [0x08], id: 'speed-mode3' },
         { off: base.mode5, from: [0x05], to: [0x06], id: 'speed-mode5' },
